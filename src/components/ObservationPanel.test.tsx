@@ -21,7 +21,7 @@ const snap = (over: Partial<Snapshot> = {}): Snapshot => ({
 const props = (over: Partial<ObservationPanelProps> = {}): ObservationPanelProps => ({
   load: { state: 'ready', delegate: 'CPU' }, snapshot: snap(), recording: false, live: true,
   onEnable: vi.fn(), onDisable: vi.fn(), onCaptureNeutral: vi.fn(), onCaptureLeft: vi.fn(),
-  sessionJson: () => '{}', ...over,
+  onDownload: () => {}, ...over,
 })
 
 describe('ObservationPanel', () => {

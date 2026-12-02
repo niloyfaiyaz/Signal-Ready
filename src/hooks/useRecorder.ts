@@ -4,6 +4,7 @@ import { checkSupport, mapCameraError, pickMimeType, type CameraError } from '..
 export type RecorderStatus = 'idle' | 'requesting' | 'ready' | 'recording' | 'recorded' | 'error'
 
 export interface RecordedVideo {
+  blob: Blob
   url: string
   mimeType: string
   sizeBytes: number
@@ -161,6 +162,7 @@ export function useRecorder() {
       releaseUrl()
       urlRef.current = URL.createObjectURL(blob)
       setVideo({
+        blob,
         url: urlRef.current,
         mimeType: type,
         sizeBytes: blob.size,
