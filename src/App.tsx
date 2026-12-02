@@ -25,7 +25,10 @@ export default function App({
   return (
     <main className="min-h-screen bg-slate-50">
       <div className="mx-auto flex max-w-xl flex-col gap-3 px-4 pt-4">
-        <h1 className="text-2xl font-semibold text-slate-900">Road Test Practice Coach</h1>
+        <header>
+          <h1 className="text-2xl font-semibold text-slate-900">Signal Ready</h1>
+          <p className="text-sm text-slate-600">Practice coach for the California road test</p>
+        </header>
         <nav aria-label="Main" className="flex gap-2">
           <button
             className={`${tab} ${!onDrives ? 'bg-slate-900 text-white' : 'border border-slate-300 bg-white text-slate-900'}`}

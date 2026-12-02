@@ -1,4 +1,4 @@
-# Driving App: Development Workflow
+# Signal Ready: Development Workflow
 
 ## Stack and commands
 Responsive web app: React + TypeScript + Vite, Tailwind CSS v4, local JSON question data, localStorage for progress, Vitest (+ Testing Library, jsdom) for unit tests, Playwright (Chromium) for browser tests. No backend.
