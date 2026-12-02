@@ -99,6 +99,8 @@ export function useHeadTurnExperiment(
   }, [])
 
   const markLogStart = useCallback(() => act((s) => s.markLogStart(performance.now())), [act])
+  /** Latest state, not the throttled UI snapshot: use when saving. */
+  const currentSnapshot = useCallback(() => sessionRef.current.getSnapshot(), [])
 
   return {
     enabled,
@@ -109,5 +111,6 @@ export function useHeadTurnExperiment(
     beginNeutral: () => act((s) => s.beginNeutralCapture()),
     beginLeft: () => act((s) => s.beginLeftCapture()),
     markLogStart,
+    currentSnapshot,
   }
 }

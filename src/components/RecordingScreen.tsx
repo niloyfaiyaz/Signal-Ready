@@ -6,15 +6,32 @@ import ObservationPanel from './ObservationPanel'
 import { useHeadTurnExperiment } from '../hooks/useHeadTurnExperiment'
 import { createMediaPipeEstimator, type PoseEstimator } from '../lib/faceLandmarker'
 import SafetyNotice from './SafetyNotice'
+import { seekTo } from './EventList'
+import { requestPersistentStorage, storageErrorMessage, type DriveStore } from '../lib/driveStore'
+import { downloadSessionJson, toHeadTurnSession, type HeadTurnSession } from '../lib/sessionExport'
+import type { RecordedVideo } from '../hooks/useRecorder'
+
+type SaveState =
+  | { state: 'idle' }
+  | { state: 'saving' }
+  | { state: 'saved'; id: string }
+  | { state: 'error'; message: string }
 
 const btn = 'rounded-lg px-4 py-2 font-medium disabled:opacity-50'
 const primary = `${btn} bg-slate-900 text-white`
 const secondary = `${btn} border border-slate-300 bg-white text-slate-900`
 
 export default function RecordingScreen({
+  store,
   createEstimator = createMediaPipeEstimator,
+  onBusyChange,
+  onOpenDrive,
 }: {
+  store: DriveStore
   createEstimator?: () => Promise<PoseEstimator>
+  /** True while leaving would lose a recording (in progress, saving, or unsaved), so the app can lock navigation. */
+  onBusyChange?: (busy: boolean) => void
+  onOpenDrive?: (id: string) => void
 }) {
   const r = useRecorder()
   const [framingOk, setFramingOk] = useState(false)
@@ -23,7 +40,22 @@ export default function RecordingScreen({
   const exp = useHeadTurnExperiment(videoEl, createEstimator)
   const { enabled, disable } = exp
 
+  const [save, setSave] = useState<SaveState>({ state: 'idle' })
+  const [deleteError, setDeleteError] = useState<string | null>(null)
+  const savedFor = useRef<string | null>(null)
+  /** Head-turn data captured when the recording finished, reused if the save is retried. */
+  const pendingSession = useRef<HeadTurnSession | null>(null)
+  const mounted = useRef(false)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+
   const end = () => {
+    setSave({ state: 'idle' })
+    setDeleteError(null)
     setFramingOk(false)
     disable()
     r.endSession()
@@ -40,32 +72,91 @@ export default function RecordingScreen({
     if (r.status === 'recording') markLogStart()
   }, [r.status, markLogStart])
 
-  const jumpTo = useCallback((ms: number) => {
-    const el = playbackRef.current
-    if (el) el.currentTime = Math.max(0, ms / 1000 - 1)
-  }, [])
+  const busy = r.status === 'recording' || (r.status === 'recorded' && save.state !== 'saved')
+  useEffect(() => {
+    onBusyChange?.(busy)
+  }, [busy, onBusyChange])
+  useEffect(() => () => onBusyChange?.(false), [onBusyChange])
 
-  const sessionJson = () =>
-    JSON.stringify(
-      {
-        schema: 'driving-app.head-turn-session/1',
-        exportedAt: new Date().toISOString(),
-        note: 'Measured yaw relative to calibrated neutral (+ = user left). Labels under "inferred" are heuristics, not proof of correct driving behaviour.',
-        runtime: exp.load.state === 'ready' ? exp.load.delegate : null,
-        calibration: exp.snapshot.calibration,
-        events: exp.snapshot.events,
-        timeline: exp.snapshot.timeline,
-      },
-      null,
-      2,
-    )
+  // Warn before a reload or tab close would throw away a recording that is not safely saved.
+  useEffect(() => {
+    if (!busy) return
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault()
+      e.returnValue = ''
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [busy])
+
+  const jumpTo = useCallback((ms: number) => seekTo(playbackRef.current, ms), [])
+
+  const runtime = exp.load.state === 'ready' ? exp.load.delegate : null
+  const { currentSnapshot } = exp
+
+  /** Save the finished recording (and its head-turn data, if calibrated) on this device. */
+  const saveRecording = useCallback(
+    (video: RecordedVideo) => {
+      setSave({ state: 'saving' })
+      const drive = {
+        createdAt: Date.now() - video.durationMs,
+        durationMs: video.durationMs,
+        mimeType: video.mimeType,
+        sizeBytes: video.sizeBytes,
+        session: pendingSession.current,
+      }
+      store.save(drive, video.blob).then(
+        (saved) => {
+          if (mounted.current) setSave({ state: 'saved', id: saved.id })
+          void requestPersistentStorage()
+        },
+        (err) => {
+          if (mounted.current) setSave({ state: 'error', message: storageErrorMessage(err) })
+        },
+      )
+    },
+    [store],
+  )
+
+  // Save automatically once per finished recording: the driver should not have to remember to.
+  useEffect(() => {
+    const v = r.video
+    if (r.status !== 'recorded' || !v || savedFor.current === v.url) return
+    savedFor.current = v.url
+    pendingSession.current = toHeadTurnSession(runtime, currentSnapshot())
+    saveRecording(v)
+  }, [r.status, r.video, saveRecording, runtime, currentSnapshot])
+
+  const recordAnother = () => {
+    setSave({ state: 'idle' })
+    setDeleteError(null)
+    r.discard()
+  }
+
+  const deleteThisDrive = async () => {
+    if (save.state !== 'saved') return
+    if (!window.confirm('Delete this drive from this device? This cannot be undone.')) return
+    setDeleteError(null)
+    try {
+      await store.remove(save.id)
+    } catch {
+      // The drive is still saved: report the delete failure without touching the save state.
+      if (mounted.current) setDeleteError('This drive could not be deleted. Try again, or delete it from My drives.')
+      return
+    }
+    recordAnother()
+  }
+
+  const downloadSession = () => {
+    const session = toHeadTurnSession(runtime, currentSnapshot())
+    if (session) downloadSessionJson(session)
+  }
 
   return (
     <div className="mx-auto flex max-w-xl flex-col gap-4 p-4">
-      <header>
-        <h1 className="text-2xl font-semibold text-slate-900">Road Test Practice Coach</h1>
-        <p className="text-sm text-slate-600">Recording check (Stage 1). This only tests that your phone can record.</p>
-      </header>
+      <p className="text-sm text-slate-600">
+        Record a practice drive with the phone mounted facing you, then review it once you are parked.
+      </p>
 
       <SafetyNotice />
 
@@ -96,7 +187,7 @@ export default function RecordingScreen({
               <h2 className="font-semibold text-slate-900">Framing check (manual)</h2>
               <p className="mt-1 text-sm text-slate-600">
                 Face the road with a neutral posture. Fit your head and shoulders inside the oval. This is a
-                self-check only. The app does not detect your face or head position.
+                self-check only: the app does not check your framing for you.
               </p>
               <label className="mt-3 flex items-center gap-2 text-sm">
                 <input type="checkbox" checked={framingOk} onChange={(e) => setFramingOk(e.target.checked)} />
@@ -135,20 +226,47 @@ export default function RecordingScreen({
       )}
 
       {r.status === 'recorded' && r.video && (
-        <section className="flex flex-col gap-3">
-          <h2 className="font-semibold text-slate-900">Recording saved in this tab</h2>
+        <section className="flex flex-col gap-3" aria-label="Finished recording">
+          <h2 className="font-semibold text-slate-900" data-testid="save-status">
+            {save.state === 'saved' ? 'Drive saved on this device' : save.state === 'error' ? 'Drive not saved' : 'Saving drive…'}
+          </h2>
+          {save.state === 'error' && (
+            <div role="alert" className="rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-900">
+              <p>{save.message}</p>
+              <p>You can still watch it below until you leave this page.</p>
+              <button className={`${secondary} mt-2`} onClick={() => r.video && saveRecording(r.video)}>
+                Try saving again
+              </button>
+            </div>
+          )}
+          {deleteError && (
+            <p role="alert" className="rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-900">{deleteError}</p>
+          )}
           <video ref={playbackRef} data-testid="playback" src={r.video.url} controls playsInline className="w-full rounded-lg bg-black" />
           <p className="text-sm text-slate-600">
-            {formatElapsed(r.video.durationMs)} · {(r.video.sizeBytes / 1024).toFixed(0)} KB · {r.video.mimeType}. Not
-            uploaded and not kept after you close or reload this page.
+            {formatElapsed(r.video.durationMs)} · {(r.video.sizeBytes / 1024).toFixed(0)} KB · {r.video.mimeType}.{' '}
+            {save.state === 'saved'
+              ? 'Stored only in this browser on this device. Never uploaded.'
+              : 'Never uploaded.'}
           </p>
-          <div className="flex gap-2">
-            <button className={secondary} onClick={r.discard}>Discard and record again</button>
-            <button className={secondary} onClick={end}>Discard and turn camera off</button>
-          </div>
+          {save.state === 'saved' ? (
+            <div className="flex flex-wrap gap-2">
+              {onOpenDrive && (
+                <button className={primary} onClick={() => onOpenDrive(save.id)}>Review in My drives</button>
+              )}
+              <button className={secondary} onClick={recordAnother}>Record another drive</button>
+              <button className={secondary} onClick={() => void deleteThisDrive()}>Delete this drive</button>
+              <button className={secondary} onClick={end}>Turn camera off</button>
+            </div>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              <button className={secondary} disabled={save.state === 'saving'} onClick={recordAnother}>Discard and record again</button>
+              <button className={secondary} disabled={save.state === 'saving'} onClick={end}>Discard and turn camera off</button>
+            </div>
+          )}
         </section>
       )}
-    
+
       {(r.status === 'ready' || r.status === 'recording' || (r.status === 'recorded' && enabled)) && (
         <ObservationPanel
           load={exp.load}
@@ -160,7 +278,7 @@ export default function RecordingScreen({
           onCaptureNeutral={exp.beginNeutral}
           onCaptureLeft={exp.beginLeft}
           onJumpTo={r.status === 'recorded' ? jumpTo : undefined}
-          sessionJson={sessionJson}
+          onDownload={downloadSession}
         />
       )}
     </div>
