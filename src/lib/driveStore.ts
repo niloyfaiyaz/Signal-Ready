@@ -1,4 +1,5 @@
 import type { HeadTurnSession } from './sessionExport'
+import type { ManeuverTag } from './maneuverCheck'
 
 /** A saved practice drive. The video itself is stored separately so listing drives stays cheap. */
 export interface Drive {
@@ -9,6 +10,8 @@ export interface Drive {
   sizeBytes: number
   /** Null when the head-turn experiment was off or not calibrated for this recording. */
   session: HeadTurnSession | null
+  /** Maneuvers the user tagged while reviewing. Missing on drives saved before tagging existed. */
+  maneuvers?: ManeuverTag[]
 }
 
 export type NewDrive = Omit<Drive, 'id'>
@@ -20,11 +23,13 @@ export interface DriveStore {
   getVideo(id: string): Promise<Blob | null>
   save(drive: NewDrive, video: Blob): Promise<Drive>
   remove(id: string): Promise<void>
+  /** Replace the drive's maneuver tags. Rejects if the drive no longer exists. */
+  setManeuvers(id: string, maneuvers: ManeuverTag[]): Promise<Drive>
 }
 
 export class StorageError extends Error {}
 
-const newId = () =>
+export const newId = () =>
   typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
     ? crypto.randomUUID()
     : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
@@ -119,6 +124,30 @@ export function createIndexedDbDriveStore(dbName = 'driving-app'): DriveStore {
         tx.objectStore(DRIVES).put(saved)
         await done(tx)
         return saved
+      }),
+    setManeuvers: (id, maneuvers) =>
+      withDb(async (d) => {
+        // Read and write in one transaction so other fields are never overwritten with stale values.
+        // Callbacks, not await, between the read and the write: older Safari can auto-commit a transaction
+        // across a promise boundary.
+        const tx = d.transaction(DRIVES, 'readwrite')
+        const drives = tx.objectStore(DRIVES)
+        let updated: Drive | null = null
+        const read = drives.get(id)
+        read.onsuccess = () => {
+          const current = read.result as Drive | undefined
+          if (!current) return tx.abort()
+          updated = { ...current, maneuvers }
+          drives.put(updated)
+        }
+        try {
+          await done(tx)
+        } catch (err) {
+          if (!updated) throw new StorageError('This drive is no longer on this device.')
+          throw err
+        }
+        if (!updated) throw new StorageError('This drive is no longer on this device.')
+        return updated
       }),
     remove: (id) =>
       withDb(async (d) => {

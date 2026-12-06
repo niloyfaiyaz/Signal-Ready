@@ -22,6 +22,13 @@ export function createMemoryDriveStore(initial: Array<{ drive: Drive; video: Blo
       videos.set(saved.id, video)
       return saved
     }),
+    setManeuvers: vi.fn(async (id: string, maneuvers: NonNullable<Drive['maneuvers']>) => {
+      const current = drives.get(id)
+      if (!current) throw new Error('This drive is no longer on this device.')
+      const updated = { ...current, maneuvers }
+      drives.set(id, updated)
+      return updated
+    }),
     remove: vi.fn(async (id: string) => {
       drives.delete(id)
       videos.delete(id)

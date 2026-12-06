@@ -28,12 +28,17 @@ export function toHeadTurnSession(runtime: string | null, snapshot: Snapshot): H
   }
 }
 
-export function sessionExportJson(session: HeadTurnSession, now = new Date()): string {
-  return JSON.stringify({ ...session, exportedAt: now.toISOString() }, null, 2)
+/** `extra` adds fields to the export (e.g. maneuver tags) without changing the stored session. */
+export function sessionExportJson(session: HeadTurnSession, extra: Record<string, unknown> = {}, now = new Date()): string {
+  return JSON.stringify({ ...session, ...extra, exportedAt: now.toISOString() }, null, 2)
 }
 
-export function downloadSessionJson(session: HeadTurnSession, filename = 'head-turn-session.json') {
-  const url = URL.createObjectURL(new Blob([sessionExportJson(session)], { type: 'application/json' }))
+export function downloadSessionJson(
+  session: HeadTurnSession,
+  extra: Record<string, unknown> = {},
+  filename = 'head-turn-session.json',
+) {
+  const url = URL.createObjectURL(new Blob([sessionExportJson(session, extra)], { type: 'application/json' }))
   const a = document.createElement('a')
   a.href = url
   a.download = filename

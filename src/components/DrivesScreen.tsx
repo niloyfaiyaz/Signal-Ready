@@ -11,9 +11,11 @@ export const formatWhen = (ms: number) =>
   new Date(ms).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
 export function headTurnSummary(d: Drive) {
-  if (!d.session) return 'No head-turn data'
+  const tags = d.maneuvers?.length ?? 0
+  const tagText = tags ? ` · ${tags} maneuver${tags === 1 ? '' : 's'} tagged` : ''
+  if (!d.session) return `No head-turn data${tagText}`
   const n = d.session.events.length
-  return `${n} head turn${n === 1 ? '' : 's'} measured`
+  return `${n} head turn${n === 1 ? '' : 's'} measured${tagText}`
 }
 
 type Load = { state: 'loading' } | { state: 'ready'; drives: Drive[] } | { state: 'error' }
