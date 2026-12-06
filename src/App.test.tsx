@@ -108,3 +108,83 @@ describe('My drives', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/no longer on this device/i)
   })
 })
+
+describe('Maneuver checks', () => {
+  async function openDrive(store: ReturnType<typeof createMemoryDriveStore>) {
+    render(<App store={store} />)
+    fireEvent.click(screen.getByRole('button', { name: /my drives/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /^open$/i }))
+    return (await screen.findByTestId('drive-video')) as HTMLVideoElement
+  }
+  const seek = (video: HTMLVideoElement, s: number) => {
+    video.currentTime = s
+    fireEvent.timeUpdate(video)
+  }
+
+  it('tags a maneuver at the video position and reports the measured head turn', async () => {
+    const store = createMemoryDriveStore([{ drive: drive({ session }), video: new Blob(['v']) }])
+    const video = await openDrive(store)
+    expect(screen.getByTestId('no-tags')).toBeInTheDocument()
+    seek(video, 7)
+    expect(screen.getByTestId('tag-time')).toHaveTextContent('Tag at 00:07.0')
+    fireEvent.click(screen.getByRole('button', { name: /^lane change left$/i }))
+    const item = await screen.findByTestId('maneuver-item')
+    expect(store.setManeuvers).toHaveBeenCalledWith('d1', [expect.objectContaining({ kind: 'lane-change-left', atMs: 7000 })])
+    expect(item).toHaveAttribute('data-status', 'found')
+    expect(item).toHaveTextContent(/lane change left at 00:07\.0/i)
+    expect(item).toHaveTextContent(/measured: head turned left, peak 45°, starting 2\.0 s before/i)
+    expect(item).toHaveTextContent(/dmv expects: check your left mirror and look over your left shoulder/i)
+    expect(screen.getByTestId('maneuver-summary')).toHaveTextContent(/measured for 1 of 1 tagged maneuver\b/i)
+    expect(screen.getByText(/this is not a test score/i)).toBeInTheDocument()
+  })
+
+  it('reports a missing or wrong-side head turn without calling it a fail', async () => {
+    const store = createMemoryDriveStore([{ drive: drive({ session }), video: new Blob(['v']) }])
+    const video = await openDrive(store)
+    seek(video, 7)
+    fireEvent.click(screen.getByRole('button', { name: /^lane change right$/i }))
+    const wrong = await screen.findByTestId('maneuver-item')
+    expect(wrong).toHaveAttribute('data-status', 'wrong-side')
+    expect(wrong).toHaveTextContent(/no head turn to the right\. the head turned left instead/i)
+    seek(video, 60)
+    fireEvent.click(screen.getByRole('button', { name: /^backing up$/i }))
+    await waitFor(() => expect(screen.getAllByTestId('maneuver-item')).toHaveLength(2))
+    const missing = screen.getAllByTestId('maneuver-item')[1]
+    expect(missing).toHaveAttribute('data-status', 'not-found')
+    expect(missing).toHaveTextContent(/no head turn to the right between 3 s before and 5 s after/i)
+    expect(missing).toHaveTextContent(/tracking samples for this moment were not kept/i)
+    expect(screen.getByTestId('maneuver-summary')).toHaveTextContent(/measured for 0 of 2/i)
+    expect(document.body).not.toHaveTextContent(/\bfail(ed)?\b/i)
+  })
+
+  it('says a maneuver cannot be checked when the drive has no head-turn data', async () => {
+    const store = createMemoryDriveStore([{ drive: drive({}), video: new Blob(['v']) }])
+    await openDrive(store)
+    fireEvent.click(screen.getByRole('button', { name: /^pull away from curb$/i }))
+    const item = await screen.findByTestId('maneuver-item')
+    expect(item).toHaveAttribute('data-status', 'no-head-data')
+    expect(screen.getByTestId('maneuver-summary')).toHaveTextContent(/no head-turn data, so none can be checked/i)
+  })
+
+  it('removes a tag, and lists tag counts on My drives', async () => {
+    const tagged = drive({ session, maneuvers: [{ id: 'x', kind: 'backing', atMs: 5000 }] })
+    const store = createMemoryDriveStore([{ drive: tagged, video: new Blob(['v']) }])
+    render(<App store={store} />)
+    fireEvent.click(screen.getByRole('button', { name: /my drives/i }))
+    expect(await screen.findByTestId('drive-item')).toHaveTextContent(/1 maneuver tagged/i)
+    fireEvent.click(screen.getByRole('button', { name: /^open$/i }))
+    await screen.findByTestId('maneuver-item')
+    fireEvent.click(screen.getByRole('button', { name: /remove tag/i }))
+    expect(await screen.findByTestId('no-tags')).toBeInTheDocument()
+    expect(store.setManeuvers).toHaveBeenLastCalledWith('d1', [])
+  })
+
+  it('shows an error if a tag cannot be saved', async () => {
+    const store = createMemoryDriveStore([{ drive: drive({ session }), video: new Blob(['v']) }])
+    store.setManeuvers.mockRejectedValueOnce(new DOMException('full', 'QuotaExceededError'))
+    await openDrive(store)
+    fireEvent.click(screen.getByRole('button', { name: /^merge left$/i }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/tag could not be saved.*not enough storage/i)
+    expect(screen.getByTestId('no-tags')).toBeInTheDocument()
+  })
+})

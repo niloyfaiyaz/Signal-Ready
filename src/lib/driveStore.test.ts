@@ -60,6 +60,23 @@ describe('IndexedDB drive store', () => {
     }
   })
 
+  it('saves maneuver tags without touching the rest of the drive', async () => {
+    const s = store()
+    const saved = await s.save(drive(), new Blob(['abc']))
+    const tags = [{ id: 'a', kind: 'backing' as const, atMs: 1200 }]
+    expect(await s.setManeuvers(saved.id, tags)).toEqual({ ...saved, maneuvers: tags })
+    expect(await s.get(saved.id)).toEqual({ ...saved, maneuvers: tags })
+    expect(await (await s.getVideo(saved.id))!.text()).toBe('abc')
+  })
+
+  it('refuses to tag a drive that was deleted', async () => {
+    const s = store()
+    const saved = await s.save(drive(), new Blob(['abc']))
+    await s.remove(saved.id)
+    await expect(s.setManeuvers(saved.id, [])).rejects.toThrow(/no longer on this device/i)
+    expect(await s.get(saved.id)).toBeNull()
+  })
+
   it('keeps data across store instances (survives a reload)', async () => {
     const name = `persist-${++n}`
     const saved = await createIndexedDbDriveStore(name).save(drive(), new Blob(['abc']))

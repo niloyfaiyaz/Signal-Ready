@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import type { Drive, DriveStore } from '../lib/driveStore'
+import { newId, storageErrorMessage, type Drive, type DriveStore } from '../lib/driveStore'
+import { checkManeuver, type ManeuverKind, type ManeuverTag } from '../lib/maneuverCheck'
+import ManeuverReport from './ManeuverReport'
 import { formatElapsed } from '../lib/recording'
 import { downloadSessionJson } from '../lib/sessionExport'
 import EventList, { MeasuredVsInferredNote, seekTo } from './EventList'
@@ -18,6 +20,35 @@ type Load =
 export default function DriveReview({ store, id, onBack }: { store: DriveStore; id: string; onBack: () => void }) {
   const [load, setLoad] = useState<Load>({ state: 'loading' })
   const videoRef = useRef<HTMLVideoElement>(null)
+  const [nowMs, setNowMs] = useState(0)
+  const [tagBusy, setTagBusy] = useState(false)
+  const [tagError, setTagError] = useState<string | null>(null)
+
+  const syncTime = () => {
+    const v = videoRef.current
+    if (v) setNowMs(Math.round(v.currentTime * 1000))
+  }
+
+  const saveTags = async (next: ManeuverTag[]) => {
+    setTagBusy(true)
+    setTagError(null)
+    try {
+      const drive = await store.setManeuvers(id, next)
+      setLoad((l) => (l.state === 'ready' ? { ...l, drive } : l))
+    } catch (err) {
+      setTagError(`The tag could not be saved. ${storageErrorMessage(err)}`)
+    } finally {
+      setTagBusy(false)
+    }
+  }
+  const addTag = (kind: ManeuverKind) => {
+    if (load.state !== 'ready') return
+    void saveTags([...(load.drive.maneuvers ?? []), { id: newId(), kind, atMs: nowMs }])
+  }
+  const removeTag = (tagId: string) => {
+    if (load.state !== 'ready') return
+    void saveTags((load.drive.maneuvers ?? []).filter((t) => t.id !== tagId))
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -59,13 +90,33 @@ export default function DriveReview({ store, id, onBack }: { store: DriveStore; 
         <>
           <h2 className="text-lg font-semibold text-slate-900">Drive on {formatWhen(load.drive.createdAt)}</h2>
           {load.url ? (
-            <video ref={videoRef} data-testid="drive-video" src={load.url} controls playsInline className="w-full rounded-lg bg-black" />
+            <video
+              ref={videoRef}
+              data-testid="drive-video"
+              src={load.url}
+              controls
+              playsInline
+              onTimeUpdate={syncTime}
+              onSeeked={syncTime}
+              className="w-full rounded-lg bg-black"
+            />
           ) : (
             <p role="alert" className="text-sm text-red-800">The video for this drive is missing.</p>
           )}
           <p className="text-sm text-slate-600">
             {formatElapsed(load.drive.durationMs)} · {formatSize(load.drive.sizeBytes)} · {load.drive.mimeType}
           </p>
+
+          <ManeuverReport
+            tags={load.drive.maneuvers ?? []}
+            session={load.drive.session}
+            nowMs={load.url ? nowMs : null}
+            busy={tagBusy}
+            error={tagError}
+            onTag={addTag}
+            onRemove={removeTag}
+            onJumpTo={load.url ? (ms) => seekTo(videoRef.current, ms) : undefined}
+          />
 
           <section className="flex flex-col gap-3 rounded-lg border border-violet-200 bg-violet-50 p-4" aria-label="Head turns">
             <h3 className="font-semibold text-slate-900">Head turns (experimental)</h3>
@@ -85,7 +136,14 @@ export default function DriveReview({ store, id, onBack }: { store: DriveStore; 
                   events={load.drive.session.events}
                   onJumpTo={load.url ? (ms) => seekTo(videoRef.current, ms) : undefined}
                 />
-                <button className={`${btn} self-start`} onClick={() => load.drive.session && downloadSessionJson(load.drive.session)}>
+                <button className={`${btn} self-start`} onClick={() => {
+                    const { session, maneuvers = [] } = load.drive
+                    if (session) {
+                      downloadSessionJson(session, {
+                        maneuvers: maneuvers.map((t) => ({ ...t, check: checkManeuver(t, session) })),
+                      })
+                    }
+                  }}>
                   Download session data (JSON)
                 </button>
                 <MeasuredVsInferredNote />
